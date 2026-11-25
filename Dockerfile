@@ -1,15 +1,13 @@
 # Base image
 FROM php:8.5-fpm-alpine AS base
 
-RUN apk update --no-cache && \
-    apk upgrade --no-cache
+RUN apk upgrade --no-cache
 
 FROM base AS build
 
 RUN apk add --no-cache \
     $PHPIZE_DEPS \
-    linux-headers
-RUN apk add --no-cache \
+    linux-headers \
     freetype-dev \
     libjpeg-turbo-dev \
     libwebp-dev \
@@ -19,30 +17,22 @@ RUN apk add --no-cache \
 # PHP Extensions
 #####################################
 
-# Install for arbitrary-precision arithmetic
-RUN docker-php-ext-install bcmath
-
-# Install for image manipulation
-RUN docker-php-ext-install exif
-
-# Install the PHP graphics library
-RUN docker-php-ext-configure gd \
-    --with-freetype \
-    --with-jpeg \
-    --with-webp
-RUN docker-php-ext-install gd
-
+# Install core PHP extensions (bcmath, exif, gd, pdo_mysql, zip)
 # PHP 8.5+ builds opcache statically and always loads it, so there is no opcache.so to enable.
-
-# Install the PHP pdo_mysql extention
-RUN docker-php-ext-install pdo_mysql
+RUN docker-php-ext-configure gd \
+        --with-freetype \
+        --with-jpeg \
+        --with-webp && \
+    docker-php-ext-install -j$(nproc) \
+        bcmath \
+        exif \
+        gd \
+        pdo_mysql \
+        zip
 
 # Install the PHP redis driver
 RUN pecl install redis && \
     docker-php-ext-enable redis
-
-# Install the PHP zip extention
-RUN docker-php-ext-install zip
 
 FROM base AS target
 
@@ -54,13 +44,13 @@ RUN mkdir -p /var/www/html
 
 WORKDIR /var/www/html
 
-COPY --from=composer:latest /usr/bin/composer /usr/local/bin/composer
+# Pin to minor version so patch releases flow in on rebuild without silent major bumps.
+COPY --from=composer:2.11 /usr/bin/composer /usr/local/bin/composer
 
 # MacOS staff group's gid is 20, so is the dialout group in alpine linux. We're not using it, let's just remove it.
-RUN delgroup dialout
-
-RUN addgroup -g ${GID} --system laravel
-RUN adduser -G laravel --system -D -s /bin/sh -u ${UID} laravel
+RUN delgroup dialout && \
+    addgroup -g ${GID} --system laravel && \
+    adduser -G laravel --system -D -s /bin/sh -u ${UID} laravel
 
 # Errors go to stderr so Docker's log driver collects them: /var/log is root-owned
 # and the container runs as laravel, so a file there could never be opened.
@@ -91,7 +81,7 @@ RUN apk add --no-cache \
 #####################################
 # Whole tree, not the "no-debug-non-zts-<apino>" subdir: that name changes with every PHP version.
 COPY --from=build /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
-COPY --from=build /usr/local/etc/php/conf.d/* /usr/local/etc/php/conf.d
+COPY --from=build /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/
 
 #####################################
 # Timezone

@@ -5,8 +5,10 @@ on:
   push:
     tags:
       - 'v*'
-  release:
-    types: [published]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   push_to_registry:
@@ -32,8 +34,8 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      
-      - 
+
+      -
         name: Extract metadata (tags, labels) for Docker
         id: meta
         uses: docker/metadata-action@v6
@@ -42,18 +44,18 @@ jobs:
             xiaosong/php-laravel
             ghcr.io/xiaosong/php-laravel
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}
             type=ref,event=tag
-      
-      - 
+
+      -
         name: Set up QEMU
         uses: docker/setup-qemu-action@v4
 
-      - 
+      -
         name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-      
-      - 
+
+      -
         name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
@@ -64,4 +66,3 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-            
