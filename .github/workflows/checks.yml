@@ -1,0 +1,121 @@
+name: Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    name: Static invariants
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Dockerfile invariants
+        run: python3 scripts/check_dockerfile.py
+      - name: Publish workflow invariants
+        run: python3 scripts/check_workflow.py
+      - name: Agent instructions stay within budget
+        run: python3 scripts/check_instructions.py
+
+  image:
+    name: php-fpm config and real request
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Build target stage
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: target
+          load: true
+          tags: php-laravel:check
+          cache-from: type=gha,scope=checks
+          cache-to: type=gha,mode=max,scope=checks
+      - name: php-fpm accepts the shipped configuration
+        run: docker run --rm php-laravel:check php-fpm -tt -R
+      - name: Effective pool settings are the intended ones
+        run: |
+          set -euo pipefail
+          DUMP=$(docker run --rm php-laravel:check php-fpm -tt -R 2>&1)
+          grep -qE 'access\.format.*%\{REMOTE_ADDR\}e' <<<"$DUMP"
+          grep -qE 'access\.format.*"%m %r"' <<<"$DUMP"
+          grep -qE 'pm\.max_children.*15' <<<"$DUMP"
+          grep -qE 'pm\.max_spare_servers.*6' <<<"$DUMP"
+          grep -qE 'error_log.*/proc/self/fd/2' <<<"$DUMP"
+      - name: A real FastCGI request produces the expected access log
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/docroot"
+          printf '<?php header("Content-Type: text/plain"); echo "probe-ok\\n";\n' \
+            > "$RUNNER_TEMP/docroot/index.php"
+          docker run -d --name fpm-check \
+            -v "$PWD/scripts:/scripts:ro" \
+            -v "$RUNNER_TEMP/docroot:/var/www/html:ro" \
+            php-laravel:check
+          trap 'docker rm -f fpm-check >/dev/null 2>&1 || true' EXIT
+          for _ in $(seq 1 30); do
+            docker logs fpm-check 2>&1 | grep -q "ready to handle connections" && break
+            sleep 1
+          done
+          docker logs fpm-check 2>&1 | grep -q "ready to handle connections"
+          docker exec fpm-check php /scripts/fastcgi-probe.php \
+            127.0.0.1:9000 /var/www/html/index.php 198.51.100.7 | grep -q probe-ok
+          sleep 1
+          LINE=$(docker logs fpm-check 2>&1 | grep -E '"GET /index.php"' | tail -1)
+          echo "access: $LINE"
+          grep -qE '^198\.51\.100\.7 ' <<<"$LINE"
+          grep -qE '"GET /index\.php" 200$' <<<"$LINE"
+
+  tags:
+    name: Prerelease tags never overwrite latest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Tag HEAD as a prerelease
+        run: git tag v0.0.0-rc1
+      - name: Resolve tags with implicit latest disabled
+        id: safe
+        uses: docker/metadata-action@v6
+        with:
+          context: git
+          images: xiaosong/php-laravel
+          tags: |
+            type=ref,event=tag
+          flavor: |
+            latest=false
+      - name: Resolve tags with the upstream default
+        id: implicit
+        uses: docker/metadata-action@v6
+        with:
+          context: git
+          images: xiaosong/php-laravel
+          tags: |
+            type=ref,event=tag
+      - name: Assert the hazard is real and the guard removes it
+        env:
+          SAFE: ${{ steps.safe.outputs.tags }}
+          IMPLICIT: ${{ steps.implicit.outputs.tags }}
+        run: |
+          set -euo pipefail
+          echo "latest=false -> $SAFE"
+          echo "default      -> $IMPLICIT"
+          if grep -qE ':latest$' <<<"$IMPLICIT"; then
+            echo "confirmed: upstream adds 'latest' implicitly for a prerelease tag"
+          else
+            echo "FAIL: expected upstream to add 'latest' implicitly; test premise is stale" >&2
+            exit 1
+          fi
+          if grep -qE ':latest$' <<<"$SAFE"; then
+            echo "FAIL: flavor latest=false did not suppress 'latest'" >&2
+            exit 1
+          fi
+          grep -qE ':v0\.0\.0-rc1$' <<<"$SAFE"
+          echo "PASS: prerelease resolves to its own tag only"
