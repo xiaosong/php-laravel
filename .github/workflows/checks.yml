@@ -80,7 +80,9 @@ jobs:
         with:
           fetch-depth: 0
       - name: Tag HEAD as a prerelease
-        run: git tag v0.0.0-rc1
+        run: |
+          git tag v0.0.0-rc1
+          git checkout --detach v0.0.0-rc1
       - name: Resolve tags with implicit latest disabled
         id: safe
         uses: docker/metadata-action@v6
