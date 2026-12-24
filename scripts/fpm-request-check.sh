@@ -5,16 +5,20 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Shared download cache only: the sandbox, log and port must be private per run,
+# otherwise concurrent invocations read each other's config and log lines.
 CACHE="${FPM_CACHE_DIR:-${TMPDIR:-/tmp}/fpm-config-check}"
-SANDBOX="$CACHE/sandbox"
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/fpm-request.XXXXXX")"
+SANDBOX="$WORK/sandbox"
 ETC="$SANDBOX/etc"
 PHP_FPM="${PHP_FPM:-$(command -v php-fpm || echo /opt/homebrew/sbin/php-fpm)}"
 PHP_BIN="${PHP_BIN:-$(command -v php)}"
+trap 'rm -rf "$WORK"' EXIT
 
-bash "$ROOT/scripts/fpm-config-check.sh" >/dev/null
+FPM_SANDBOX_DIR="$SANDBOX" bash "$ROOT/scripts/fpm-config-check.sh" >/dev/null
 
 PORT="$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1]);s.close()')"
-DOCROOT="$SANDBOX/www"
+DOCROOT="$WORK/www"
 mkdir -p "$DOCROOT"
 printf '<?php header("Content-Type: text/plain"); echo "probe-ok\\n";\n' > "$DOCROOT/index.php"
 
@@ -24,11 +28,11 @@ cat > "$ETC/php-fpm.d/zz-probe.conf" <<CONF
 listen = 127.0.0.1:$PORT
 CONF
 
-LOG="$CACHE/fpm.log"
+LOG="$WORK/fpm.log"
 : > "$LOG"
 "$PHP_FPM" -F -R -y "$ETC/php-fpm.conf" >"$LOG" 2>&1 &
 FPM_PID=$!
-trap 'kill "$FPM_PID" 2>/dev/null || true; wait "$FPM_PID" 2>/dev/null || true' EXIT
+trap 'kill "$FPM_PID" 2>/dev/null || true; wait "$FPM_PID" 2>/dev/null || true; rm -rf "$WORK"' EXIT
 
 for _ in $(seq 1 50); do
   if grep -q "ready to handle connections" "$LOG" 2>/dev/null; then break; fi

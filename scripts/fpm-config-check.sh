@@ -11,7 +11,14 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE="${FPM_CACHE_DIR:-${TMPDIR:-/tmp}/fpm-config-check}"
-SANDBOX="$CACHE/sandbox"
+# Downloads are shared; the rendered sandbox must not be, or concurrent runs
+# overwrite each other's config. A caller that owns the sandbox passes it in.
+if [ -n "${FPM_SANDBOX_DIR:-}" ]; then
+  SANDBOX="$FPM_SANDBOX_DIR"
+else
+  SANDBOX="$(mktemp -d "${TMPDIR:-/tmp}/fpm-sandbox.XXXXXX")"
+  trap 'rm -rf "$SANDBOX"' EXIT
+fi
 ETC="$SANDBOX/etc"
 PHP_FPM="${PHP_FPM:-$(command -v php-fpm || echo /opt/homebrew/sbin/php-fpm)}"
 PHP_SRC_REF="${PHP_SRC_REF:-PHP-8.5}"
@@ -20,7 +27,9 @@ BASE_VARIANT="${BASE_VARIANT:-8.5/alpine3.24}"
 mkdir -p "$CACHE" "$ETC/php-fpm.d"
 
 fetch() { # fetch <url> <dest>
-  [ -s "$2" ] || curl -fsSL --max-time 60 "$1" -o "$2"
+  [ -s "$2" ] && return 0
+  curl -fsSL --max-time 60 "$1" -o "$2.$$.tmp"
+  mv -f "$2.$$.tmp" "$2"
 }
 
 fetch "https://raw.githubusercontent.com/php/php-src/$PHP_SRC_REF/sapi/fpm/www.conf.in" "$CACHE/www.conf.in"

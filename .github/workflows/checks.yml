@@ -19,6 +19,8 @@ jobs:
         run: python3 scripts/check_dockerfile.py
       - name: Publish workflow invariants
         run: python3 scripts/check_workflow.py
+      - name: Agent instructions stay within budget
+        run: python3 scripts/check_instructions.py
 
   image:
     name: php-fpm config and real request
